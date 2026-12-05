@@ -1,0 +1,203 @@
+// Imposter Queue: zero-dependency party game server.
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const MAX_SONGS = 2, MIN_PLAYERS = 3, MAX_PLAYERS = 12;
+const rooms = new Map();
+const searchCache = new Map();
+const page = fs.readFileSync(path.join(__dirname, 'index.html'));
+
+class GameError extends Error {}
+const fail = (msg) => { throw new GameError(msg); };
+const id = () => crypto.randomBytes(8).toString('hex');
+
+function newCode() {
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let code;
+  do code = Array.from({ length: 4 }, () => letters[crypto.randomInt(letters.length)]).join('');
+  while (rooms.has(code));
+  return code;
+}
+
+function addPlayer(room, name) {
+  name = String(name || '').trim().slice(0, 16);
+  if (!name) fail('Enter your name');
+  if (room.players.some(p => p.name.toLowerCase() === name.toLowerCase())) fail('That name is taken');
+  if (room.players.length >= MAX_PLAYERS) fail('Room is full');
+  const p = { id: id(), token: id(), name, score: 0 };
+  room.players.push(p);
+  return p;
+}
+
+function auth(body) {
+  const room = rooms.get(String(body.code || '').toUpperCase());
+  if (!room) fail('Room not found');
+  const me = room.players.find(p => p.token === body.token);
+  if (!me) fail('Room not found');
+  room.touched = Date.now();
+  return { room, me, host: room.players[0] === me };
+}
+
+// Only send what this player is allowed to know. Song owners stay on the server until reveal.
+function view(room, me) {
+  const song = room.songs[room.current];
+  const out = {
+    code: room.code, phase: room.phase, you: me.id, host: room.players[0] === me,
+    players: room.players.map(p => ({
+      id: p.id, name: p.name, score: p.score,
+      ready: room.songs.some(s => s.owner === p.id),
+      voted: p.id in room.votes
+    })),
+    mySongs: room.songs.filter(s => s.owner === me.id).map(s => ({ sid: s.sid, ...s.track })),
+    maxSongs: MAX_SONGS, minPlayers: MIN_PLAYERS
+  };
+  if (room.phase === 'round' || room.phase === 'reveal') {
+    Object.assign(out, { round: room.current + 1, rounds: room.songs.length, song: song.track, myVote: room.votes[me.id] || null });
+  }
+  if (room.phase === 'reveal') Object.assign(out, { imposter: song.owner, votes: room.votes });
+  return out;
+}
+
+function reveal(room) {
+  const owner = room.songs[room.current].owner;
+  for (const p of room.players) {
+    if (p.id === owner) continue;
+    const imposter = room.players.find(x => x.id === owner);
+    if (room.votes[p.id] === owner) p.score += 1;
+    else if (room.votes[p.id]) imposter.score += 1; // fooled a voter
+  }
+  room.phase = 'reveal';
+}
+
+const actions = {
+  create(body) {
+    if (rooms.size >= 200) fail('Server is busy, try later');
+    const room = { code: newCode(), players: [], songs: [], votes: {}, phase: 'lobby', current: 0, touched: Date.now() };
+    const p = addPlayer(room, body.name);
+    rooms.set(room.code, room);
+    return { code: room.code, token: p.token };
+  },
+  join(body) {
+    const room = rooms.get(String(body.code || '').toUpperCase().trim());
+    if (!room) fail('Room not found');
+    if (room.phase !== 'lobby') fail('Game already started');
+    const p = addPlayer(room, body.name);
+    return { code: room.code, token: p.token };
+  },
+  state(body) {
+    const { room, me } = auth(body);
+    return view(room, me);
+  },
+  add(body) {
+    const { room, me } = auth(body);
+    if (room.phase !== 'lobby') fail('Game already started');
+    if (room.songs.filter(s => s.owner === me.id).length >= MAX_SONGS) fail(`Limit is ${MAX_SONGS} songs`);
+    // Use the server's copy of the track so clients cannot inject their own URLs.
+    const track = [...searchCache.values()].flatMap(c => c.results).find(t => t.id === body.trackId);
+    if (!track) fail('Search again, then add');
+    room.songs.push({ sid: id(), owner: me.id, track });
+    return view(room, me);
+  },
+  remove(body) {
+    const { room, me } = auth(body);
+    if (room.phase !== 'lobby') fail('Game already started');
+    room.songs = room.songs.filter(s => !(s.sid === body.sid && s.owner === me.id));
+    return view(room, me);
+  },
+  start(body) {
+    const { room, me, host } = auth(body);
+    if (!host || room.phase !== 'lobby') fail('Only the host can start');
+    if (room.players.length < MIN_PLAYERS) fail(`Need at least ${MIN_PLAYERS} players`);
+    if (!room.players.every(p => room.songs.some(s => s.owner === p.id))) fail('Everyone needs a song');
+    for (let i = room.songs.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [room.songs[i], room.songs[j]] = [room.songs[j], room.songs[i]];
+    }
+    Object.assign(room, { phase: 'round', current: 0, votes: {} });
+    return view(room, me);
+  },
+  vote(body) {
+    const { room, me } = auth(body);
+    if (room.phase !== 'round' || body.round !== room.current + 1) fail('Voting is closed');
+    if (body.target === me.id || !room.players.some(p => p.id === body.target)) fail('Pick another player');
+    room.votes[me.id] = body.target;
+    // The imposter votes too (as a bluff) so nobody can tell who is not voting.
+    if (Object.keys(room.votes).length === room.players.length) reveal(room);
+    return view(room, me);
+  },
+  reveal(body) {
+    const { room, me, host } = auth(body);
+    if (!host || room.phase !== 'round') fail('Only the host can reveal');
+    reveal(room);
+    return view(room, me);
+  },
+  next(body) {
+    const { room, me, host } = auth(body);
+    if (!host || room.phase !== 'reveal') fail('Only the host can continue');
+    room.votes = {};
+    if (room.current + 1 < room.songs.length) { room.current++; room.phase = 'round'; }
+    else room.phase = 'done';
+    return view(room, me);
+  },
+  again(body) {
+    const { room, me, host } = auth(body);
+    if (!host || room.phase !== 'done') fail('Only the host can restart');
+    Object.assign(room, { phase: 'lobby', songs: [], votes: {}, current: 0 });
+    return view(room, me);
+  }
+};
+
+// Song search uses Apple's free iTunes Search API (30-second previews, no key).
+async function search(term) {
+  term = term.trim().toLowerCase().slice(0, 60);
+  if (!term) return [];
+  const hit = searchCache.get(term);
+  if (hit) return hit.results;
+  const url = 'https://itunes.apple.com/search?media=music&entity=song&limit=8&term=' + encodeURIComponent(term);
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) fail('Music search is busy, wait a minute');
+  const data = await res.json();
+  const results = data.results.filter(r => r.previewUrl).map(r => ({
+    id: r.trackId, title: r.trackName, artist: r.artistName, art: r.artworkUrl100, preview: r.previewUrl
+  }));
+  if (searchCache.size >= 1000) searchCache.delete(searchCache.keys().next().value);
+  searchCache.set(term, { results });
+  return results;
+}
+
+setInterval(() => {
+  for (const [code, room] of rooms) if (Date.now() - room.touched > 6 * 3600e3) rooms.delete(code);
+}, 600e3).unref();
+
+function send(res, status, data) {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+
+http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://x');
+    if (req.method === 'GET' && url.pathname === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(page);
+    }
+    if (req.method === 'GET' && url.pathname === '/api/search') {
+      return send(res, 200, { results: await search(url.searchParams.get('q') || '') });
+    }
+    const name = url.pathname.replace('/api/', '');
+    if (req.method === 'POST' && url.pathname.startsWith('/api/') && Object.hasOwn(actions, name)) {
+      let raw = '';
+      for await (const chunk of req) {
+        raw += chunk;
+        if (raw.length > 4000) fail('Request too large');
+      }
+      return send(res, 200, actions[name](JSON.parse(raw || '{}') || {}));
+    }
+    send(res, 404, { error: 'Not found' });
+  } catch (e) {
+    if (!(e instanceof GameError)) console.error(e);
+    send(res, 400, { error: e instanceof GameError ? e.message : 'Something went wrong, try again' });
+  }
+}).listen(process.env.PORT || 3000, () => console.log('Imposter Queue running on port ' + (process.env.PORT || 3000)));

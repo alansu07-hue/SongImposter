@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Imposter Queue</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#14111f;color:#f4f1ff;font:17px/1.4 system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding:20px 16px 60px}
+h1{margin:0 0 16px;font-size:30px}h2{font-size:20px;margin:20px 0 8px}
+input,button{font:inherit;width:100%;padding:13px;border-radius:12px;border:1px solid #453d66;margin:5px 0}
+input{background:#221d35;color:inherit}
+button{background:#7c5cff;color:#fff;border:0;font-weight:600;cursor:pointer}
+button.alt{background:#2c2646}button.picked{background:#ff4d7d}
+.row{display:flex;gap:10px;align-items:center;background:#221d35;border-radius:12px;padding:8px 10px;margin:6px 0}
+.row div{flex:1;min-width:0}.row small{display:block;color:#aca4cc}
+.row img{width:46px;height:46px;border-radius:8px}.row button{width:auto;padding:8px 14px}
+.art{display:block;width:180px;height:180px;margin:10px auto;border-radius:18px}
+.center{text-align:center}.hide{display:none}
+#error{color:#ff8fab;min-height:22px}
+</style>
+</head>
+<body>
+<main>
+  <h1>🕵️ Imposter Queue</h1>
+  <div id="error" role="alert"></div>
+
+  <section id="home">
+    <input id="name" placeholder="Your name" maxlength="16">
+    <button id="create">Host a game</button>
+    <h2>Or join friends</h2>
+    <input id="code" placeholder="Room code" maxlength="4" autocapitalize="characters">
+    <button id="join" class="alt">Join</button>
+  </section>
+
+  <section id="game" class="hide">
+    <div id="top"></div>
+    <div id="searchBox" class="hide">
+      <form id="searchForm">
+        <input id="q" placeholder="Song or artist" enterkeyhint="search">
+        <button class="alt">Search</button>
+      </form>
+      <div id="results"></div>
+    </div>
+    <div id="body"></div>
+    <button id="leave" class="alt">Leave game</button>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const audio = new Audio();
+let session = null, state = null, shown = '', version = 0;
+try { session = JSON.parse(localStorage.getItem('iq')); } catch {}
+
+// Build elements with textContent so names and song titles are never treated as HTML.
+function el(tag, props = {}, ...kids) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids.filter(k => k !== null && k !== false));
+  return node;
+}
+const button = (text, onclick, cls = '') => el('button', { textContent: text, onclick, className: cls, type: 'button' });
+const showError = msg => { $('#error').textContent = msg; };
+
+async function api(path, body) {
+  const res = await fetch('/api/' + path, body ? { method: 'POST', body: JSON.stringify(body) } : {});
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+async function act(name, extra = {}) {
+  try {
+    showError('');
+    const data = await api(name, { ...session, ...extra });
+    version++;
+    state = data; render();
+  } catch (e) { showError(e.message); }
+}
+async function enter(name) {
+  try {
+    showError('');
+    session = await api(name, { name: $('#name').value, code: $('#code').value });
+    try { localStorage.setItem('iq', JSON.stringify(session)); } catch {}
+    await poll();
+  } catch (e) { showError(e.message); }
+}
+function goHome() {
+  session = state = null; shown = ''; audio.pause();
+  try { localStorage.removeItem('iq'); } catch {}
+  $('#home').classList.remove('hide'); $('#game').classList.add('hide');
+}
+async function poll() {
+  if (!session) return;
+  const v = version;
+  try {
+    const data = await api('state', session);
+    if (v !== version || !session) return; // a newer action already updated the screen
+    state = data; render();
+  } catch (e) {
+    if (e.message === 'Room not found') { goHome(); showError('That game has ended'); }
+  }
+}
+
+function songRow(t, action) {
+  return el('div', { className: 'row' },
+    el('img', { src: t.art, alt: '' }),
+    el('div', {}, t.title, el('small', { textContent: t.artist })),
+    action);
+}
+const nameOf = id => state.players.find(p => p.id === id).name;
+const scoreboard = () => [...state.players].sort((a, b) => b.score - a.score)
+  .map(p => el('div', { className: 'row' }, el('div', { textContent: p.name }), el('strong', { textContent: p.score })));
+
+function playButton() {
+  const b = button(audio.paused ? '▶️ Play song' : '⏸ Pause', () => {
+    if (audio.paused) audio.play().catch(() => showError('Could not play, tap again'));
+    else audio.pause();
+  });
+  audio.onplay = () => b.textContent = '⏸ Pause';
+  audio.onpause = () => b.textContent = '▶️ Play song';
+  return b;
+}
+
+function render() {
+  const key = JSON.stringify(state);
+  $('#home').classList.add('hide'); $('#game').classList.remove('hide');
+  if (key === shown) return;
+  shown = key;
+  const s = state, top = [], body = [];
+  const adding = s.phase === 'lobby' && s.mySongs.length < s.maxSongs;
+  $('#searchBox').classList.toggle('hide', !adding);
+
+  const src = s.phase === 'round' || s.phase === 'reveal' ? s.song.preview : '';
+  if (!src) audio.pause();
+  else if (audio.getAttribute('src') !== src) { audio.pause(); audio.src = src; }
+
+  if (s.phase === 'lobby') {
+    top.push(el('h2', { textContent: 'Room code: ' + s.code }),
+      el('p', { textContent: `Secretly add up to ${s.maxSongs} songs. Don't show your screen!` }));
+    top.push(...s.mySongs.map(t => songRow(t, button('✕', () => act('remove', { sid: t.sid }), 'alt'))));
+    body.push(el('h2', { textContent: `Players (${s.players.length})` }),
+      ...s.players.map(p => el('div', { className: 'row' }, el('div', { textContent: p.name }), p.ready ? '✅' : '⏳')));
+    if (s.host) body.push(button('Start game', () => act('start')));
+    else body.push(el('p', { className: 'center', textContent: 'Waiting for the host to start' }));
+  }
+
+  if (s.phase === 'round' || s.phase === 'reveal') {
+    body.push(el('p', { className: 'center', textContent: `Song ${s.round} of ${s.rounds}` }),
+      el('img', { className: 'art', src: s.song.art.replace('100x100', '400x400'), alt: '' }),
+      el('h2', { className: 'center', textContent: `${s.song.title} · ${s.song.artist}` }));
+    if (s.host) body.push(playButton());
+  }
+
+  if (s.phase === 'round') {
+    const count = s.players.filter(p => p.voted).length;
+    body.push(el('h2', { textContent: 'Who is the imposter?' }),
+      ...s.players.filter(p => p.id !== s.you).map(p =>
+        button(p.name, () => act('vote', { target: p.id, round: s.round }), s.myVote === p.id ? 'picked' : 'alt')),
+      el('p', { className: 'center', textContent: `${count} of ${s.players.length} voted` }));
+    if (s.host) body.push(button('Reveal now', () => act('reveal')));
+  }
+
+  if (s.phase === 'reveal') {
+    body.push(el('h2', { className: 'center', textContent: `🕵️ It was ${nameOf(s.imposter)}!` }),
+      ...Object.entries(s.votes).filter(([v]) => v !== s.imposter).map(([v, t]) =>
+        el('p', { textContent: `${t === s.imposter ? '✅' : '❌'} ${nameOf(v)} voted ${nameOf(t)}` })),
+      ...scoreboard());
+    if (s.host) body.push(button(s.round < s.rounds ? 'Next song' : 'Final scores', () => act('next')));
+  }
+
+  if (s.phase === 'done') {
+    body.push(el('h2', { textContent: '🏆 Final scores' }), ...scoreboard());
+    if (s.host) body.push(button('Play again', () => act('again')));
+  }
+
+  $('#top').replaceChildren(...top);
+  $('#body').replaceChildren(...body);
+}
+
+$('#create').onclick = () => enter('create');
+$('#join').onclick = () => enter('join');
+$('#leave').onclick = goHome;
+$('#searchForm').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    showError('');
+    const { results } = await api('search?q=' + encodeURIComponent($('#q').value));
+    $('#results').replaceChildren(...(results.length ? results.map(t => songRow(t, button('Add', async () => {
+      await act('add', { trackId: t.id });
+      $('#results').replaceChildren(); $('#q').value = '';
+    }))) : [el('p', { textContent: 'No songs found' })]));
+  } catch (err) { showError(err.message); }
+};
+
+(async function loop() { await poll(); setTimeout(loop, 1500); })();
+</script>
+</body>
+</html>
