@@ -187,7 +187,10 @@ function render() {
   }
 
   if (s.phase === 'done') {
-    body.push(el('h2', { textContent: '🏆 Final scores' }), ...scoreboard());
+    body.push(...s.awards.map(a => el('div', { className: 'row' },
+        el('div', {}, a.title, el('small', { textContent: a.detail })),
+        el('strong', { textContent: a.ids.map(nameOf).join(' & ') }))),
+      el('h2', { textContent: '🏆 Final scores' }), ...scoreboard());
     if (s.host) body.push(button('Play again', () => act('again')));
   }
 

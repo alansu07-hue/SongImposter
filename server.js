@@ -26,7 +26,7 @@ function addPlayer(room, name) {
   if (!name) fail('Enter your name');
   if (room.players.some(p => p.name.toLowerCase() === name.toLowerCase())) fail('That name is taken');
   if (room.players.length >= MAX_PLAYERS) fail('Room is full');
-  const p = { id: id(), token: id(), name, score: 0 };
+  const p = { id: id(), token: id(), name, score: 0, correct: 0, fooled: 0, faced: 0 };
   room.players.push(p);
   return p;
 }
@@ -57,7 +57,22 @@ function view(room, me) {
     Object.assign(out, { round: room.current + 1, rounds: room.songs.length, song: song.track, myVote: room.votes[me.id] || null });
   }
   if (room.phase === 'reveal') Object.assign(out, { imposter: song.owner, votes: room.votes });
+  if (room.phase === 'done') out.awards = awards(room.players);
   return out;
+}
+
+// Ties share an award; nobody gets one for a score of zero.
+function awards(players) {
+  const top = (value) => {
+    const best = Math.max(...players.map(value));
+    return { best, ids: best > 0 ? players.filter(p => value(p) === best).map(p => p.id) : [] };
+  };
+  const liar = top(p => p.faced ? p.fooled / p.faced : 0);
+  const detective = top(p => p.correct);
+  return [
+    { title: '🎭 Best Liar', ids: liar.ids, detail: `fooled ${Math.round(liar.best * 100)}% of votes` },
+    { title: '🔎 Best Detective', ids: detective.ids, detail: `${detective.best} correct ${detective.best === 1 ? 'guess' : 'guesses'}` }
+  ].filter(a => a.ids.length);
 }
 
 function reveal(room) {
@@ -65,8 +80,10 @@ function reveal(room) {
   for (const p of room.players) {
     if (p.id === owner) continue;
     const imposter = room.players.find(x => x.id === owner);
-    if (room.votes[p.id] === owner) p.score += 1;
-    else if (room.votes[p.id]) imposter.score += 1; // fooled a voter
+    if (!room.votes[p.id]) continue;
+    imposter.faced += 1;
+    if (room.votes[p.id] === owner) { p.score += 1; p.correct += 1; }
+    else { imposter.score += 1; imposter.fooled += 1; }
   }
   room.phase = 'reveal';
 }
@@ -144,6 +161,7 @@ const actions = {
   again(body) {
     const { room, me, host } = auth(body);
     if (!host || room.phase !== 'done') fail('Only the host can restart');
+    for (const p of room.players) Object.assign(p, { correct: 0, fooled: 0, faced: 0 });
     Object.assign(room, { phase: 'lobby', songs: [], votes: {}, current: 0 });
     return view(room, me);
   }
