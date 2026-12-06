@@ -246,6 +246,17 @@ function stopTalking() {
   if (window.speechSynthesis) speechSynthesis.cancel();
   drawMouth(0);
 }
+// Voices differ by device, so try known male voices from best to basic.
+const MALE_VOICES = ['Evan', 'Nathan', 'Aaron', 'Tom', 'Alex', 'Guy', 'Google UK English Male', 'Daniel', 'Reed', 'Arthur', 'Mark', 'David'];
+if (window.speechSynthesis) speechSynthesis.getVoices(); // starts loading the list
+function maleVoice() {
+  const voices = speechSynthesis.getVoices().filter(v => v.lang.startsWith('en'));
+  for (const name of MALE_VOICES) {
+    const found = voices.filter(v => new RegExp('\\b' + name + '\\b').test(v.name));
+    if (found.length) return found.find(v => /premium|enhanced|natural/i.test(v.name)) || found[0];
+  }
+  return null;
+}
 function talk() {
   stopTalking();
   const shapes = [1, 0.35, 0.8, 0, 0.6, 1, 0.2, 0.7, 0];
@@ -255,7 +266,11 @@ function talk() {
   stopTimer = setTimeout(done, 3500); // in case the device has no voice
   if (window.speechSynthesis) {
     const line = new SpeechSynthesisUtterance("alright, get your laughs out. I'm high");
-    line.lang = 'en-US'; line.rate = 0.9; line.pitch = 0.8;
+    const voice = maleVoice();
+    if (voice) line.voice = voice;
+    line.lang = voice ? voice.lang : 'en-US';
+    line.rate = 0.95;
+    line.pitch = voice ? 1 : 0.6; // only force it deeper if no male voice was found
     line.onend = done;
     speechSynthesis.speak(line);
   }
