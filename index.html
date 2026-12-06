@@ -35,6 +35,9 @@ button.picked{background:#ff3fa4;border-color:#ffe27a;color:#17062b}
 .row div{flex:1;min-width:0}.row small{display:block;color:#b3a4dc}
 .row img{width:46px;height:46px}.row button{width:auto;padding:8px 14px}
 .art{display:block;width:180px;height:180px;margin:10px auto;border:4px solid #ffe27a;box-shadow:0 0 24px #ffe27a55}
+.photo{position:relative;margin:8px 0}.photo img{display:block;width:100%}
+.bubble{position:absolute;top:3%;right:3%;max-width:60%;background:#fff;color:#17062b;border-radius:16px;padding:10px 14px;font-weight:700;line-height:1.25}
+.bubble::after{content:"";position:absolute;left:30%;top:100%;border:11px solid transparent;border-top:18px solid #fff;border-bottom:0}
 .center{text-align:center}.hide{display:none}
 #error{color:#ff8fab;min-height:22px;text-align:center}
 </style>
@@ -50,6 +53,19 @@ button.picked{background:#ff3fa4;border-color:#ffe27a;color:#17062b}
     <h2>Or join friends</h2>
     <input id="code" placeholder="Room code" maxlength="4" autocapitalize="characters">
     <button id="join" class="alt">Join</button>
+    <button id="secretOpen" class="alt" type="button">🔒 Secret</button>
+    <form id="secretForm" class="hide">
+      <input id="password" type="password" placeholder="Password" autocomplete="off">
+      <button>Unlock</button>
+    </form>
+  </section>
+
+  <section id="secret" class="hide">
+    <div class="photo">
+      <img id="secretImg" alt="Secret photo">
+      <div class="bubble">alright get your laughs out i’m high</div>
+    </div>
+    <button id="secretBack" class="alt" type="button">Back</button>
   </section>
 
   <section id="game" class="hide">
@@ -201,6 +217,22 @@ function render() {
 
 $('#create').onclick = () => enter('create');
 $('#join').onclick = () => enter('join');
+$('#secretOpen').onclick = () => $('#secretForm').classList.toggle('hide');
+$('#secretForm').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    showError('');
+    const { image } = await api('secret', { password: $('#password').value });
+    $('#secretImg').src = 'data:image/jpeg;base64,' + image;
+    $('#password').value = '';
+    $('#secretForm').classList.add('hide');
+    $('#home').classList.add('hide'); $('#secret').classList.remove('hide');
+  } catch (err) { showError(err.message); }
+};
+$('#secretBack').onclick = () => {
+  $('#secretImg').removeAttribute('src');
+  $('#secret').classList.add('hide'); $('#home').classList.remove('hide');
+};
 $('#leave').onclick = async () => {
   try { await api('leave', session); } catch {} // leave locally even if the server is unreachable
   version++;

@@ -91,7 +91,22 @@ function reveal(room) {
 
 const everyoneVoted = room => active(room).every(p => p.id in room.votes);
 
+// The photo is stored encrypted. The password is the key and is not saved anywhere in this code.
+// File layout: 16-byte salt, 12-byte IV, 16-byte auth tag, encrypted JPEG.
+let tries = 0;
+setInterval(() => { tries = 0; }, 60e3).unref();
+function openSecret(password) {
+  if (++tries > 20) fail('Too many tries, wait a minute');
+  const data = fs.readFileSync(path.join(__dirname, 'secret.bin'));
+  const key = crypto.scryptSync(String(password || '').trim().toLowerCase(), data.subarray(0, 16), 32);
+  const d = crypto.createDecipheriv('aes-256-gcm', key, data.subarray(16, 28));
+  d.setAuthTag(data.subarray(28, 44));
+  try { return { image: Buffer.concat([d.update(data.subarray(44)), d.final()]).toString('base64') }; }
+  catch { fail('Wrong password'); }
+}
+
 const actions = {
+  secret(body) { return openSecret(body.password); },
   leave(body) {
     const { room, me } = auth(body);
     if (room.phase === 'lobby') {
