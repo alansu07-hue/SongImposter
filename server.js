@@ -55,9 +55,10 @@ function view(room, me) {
     maxSongs: MAX_SONGS, minPlayers: MIN_PLAYERS
   };
   if (room.phase === 'round' || room.phase === 'reveal') {
-    Object.assign(out, { sid: song.sid, round: room.current + 1, rounds: room.songs.length, song: song.track, myVote: room.votes[me.id] || null });
+    Object.assign(out, { sid: song.sid, round: room.current + 1, rounds: room.songs.length, song: song.track, myVote: room.votes[me.id] || null,
+      myDouble: !!room.doubles[me.id] });
   }
-  if (room.phase === 'reveal') Object.assign(out, { imposter: song.owner, votes: room.votes });
+  if (room.phase === 'reveal') Object.assign(out, { imposter: song.owner, votes: room.votes, doubles: room.doubles });
   if (room.phase === 'done') out.awards = awards(active(room));
   return out;
 }
@@ -83,13 +84,15 @@ function reveal(room) {
     const imposter = room.players.find(x => x.id === owner);
     if (!room.votes[p.id]) continue;
     imposter.faced += 1;
-    if (room.votes[p.id] === owner) { p.score += 1; p.correct += 1; }
-    else { imposter.score += 1; imposter.fooled += 1; }
+    const doubled = !!room.doubles[p.id];
+    if (room.votes[p.id] === owner) { p.score += doubled ? 2 : 1; p.correct += 1; }
+    else {
+      imposter.score += 1; imposter.fooled += 1;
+      if (doubled) p.score -= 1; // scores can go below zero
+    }
   }
   room.phase = 'reveal';
 }
-
-const everyoneVoted = room => active(room).every(p => p.id in room.votes);
 
 // The photo is stored encrypted. The password is the key and is not saved anywhere in this code.
 // File layout: 16-byte salt, 12-byte IV, 16-byte auth tag, encrypted JPEG.
@@ -119,11 +122,10 @@ const actions = {
       // Drop their unplayed songs, including the one now playing if it is theirs.
       room.songs = room.songs.filter((s, i) => s.owner !== me.id || i < room.current || (i === room.current && !playing));
       if (room.phase === 'round') {
-        if (playing) room.votes = {};
+        if (playing) { room.votes = {}; room.doubles = {}; }
         delete room.votes[me.id];
         for (const [voter, target] of Object.entries(room.votes)) if (target === me.id) delete room.votes[voter];
         if (room.current >= room.songs.length) room.phase = 'done';
-        else if (!playing && active(room).length && everyoneVoted(room)) reveal(room);
       }
     }
     if (!active(room).length) rooms.delete(room.code);
@@ -131,7 +133,7 @@ const actions = {
   },
   create(body) {
     if (rooms.size >= 200) fail('Server is busy, try later');
-    const room = { code: newCode(), players: [], songs: [], votes: {}, phase: 'lobby', current: 0, touched: Date.now() };
+    const room = { code: newCode(), players: [], songs: [], votes: {}, doubles: {}, phase: 'lobby', current: 0, touched: Date.now() };
     const p = addPlayer(room, body.name);
     rooms.set(room.code, room);
     return { code: room.code, token: p.token };
@@ -172,7 +174,7 @@ const actions = {
       const j = crypto.randomInt(i + 1);
       [room.songs[i], room.songs[j]] = [room.songs[j], room.songs[i]];
     }
-    Object.assign(room, { phase: 'round', current: 0, votes: {} });
+    Object.assign(room, { phase: 'round', current: 0, votes: {}, doubles: {} });
     return view(room, me);
   },
   vote(body) {
@@ -181,7 +183,14 @@ const actions = {
     if (body.target === me.id || !active(room).some(p => p.id === body.target)) fail('Pick another player');
     room.votes[me.id] = body.target;
     // The imposter votes too (as a bluff) so nobody can tell who is not voting.
-    if (everyoneVoted(room)) reveal(room);
+    return view(room, me);
+  },
+  // Anyone, including the imposter (as a bluff), can switch it on or off until the reveal.
+  double(body) {
+    const { room, me } = auth(body);
+    if (room.phase !== 'round' || body.sid !== room.songs[room.current].sid) fail('Voting is closed');
+    if (body.on) room.doubles[me.id] = true;
+    else delete room.doubles[me.id];
     return view(room, me);
   },
   reveal(body) {
@@ -194,6 +203,7 @@ const actions = {
     const { room, me, host } = auth(body);
     if (!host || room.phase !== 'reveal') fail('Only the host can continue');
     room.votes = {};
+    room.doubles = {};
     if (room.current + 1 < room.songs.length) { room.current++; room.phase = 'round'; }
     else room.phase = 'done';
     return view(room, me);
@@ -203,7 +213,7 @@ const actions = {
     if (!host || room.phase !== 'done') fail('Only the host can restart');
     room.players = active(room);
     for (const p of room.players) Object.assign(p, { correct: 0, fooled: 0, faced: 0 });
-    Object.assign(room, { phase: 'lobby', songs: [], votes: {}, current: 0 });
+    Object.assign(room, { phase: 'lobby', songs: [], votes: {}, doubles: {}, current: 0 });
     return view(room, me);
   }
 };
