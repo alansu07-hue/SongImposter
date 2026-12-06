@@ -12,6 +12,7 @@ const page = fs.readFileSync(path.join(__dirname, 'index.html'));
 class GameError extends Error {}
 const fail = (msg) => { throw new GameError(msg); };
 const id = () => crypto.randomBytes(8).toString('hex');
+const active = room => room.players.filter(p => !p.gone);
 
 function newCode() {
   const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -34,19 +35,19 @@ function addPlayer(room, name) {
 function auth(body) {
   const room = rooms.get(String(body.code || '').toUpperCase());
   if (!room) fail('Room not found');
-  const me = room.players.find(p => p.token === body.token);
+  const me = active(room).find(p => p.token === body.token);
   if (!me) fail('Room not found');
   room.touched = Date.now();
-  return { room, me, host: room.players[0] === me };
+  return { room, me, host: active(room)[0] === me };
 }
 
 // Only send what this player is allowed to know. Song owners stay on the server until reveal.
 function view(room, me) {
   const song = room.songs[room.current];
   const out = {
-    code: room.code, phase: room.phase, you: me.id, host: room.players[0] === me,
+    code: room.code, phase: room.phase, you: me.id, host: active(room)[0] === me,
     players: room.players.map(p => ({
-      id: p.id, name: p.name, score: p.score,
+      id: p.id, name: p.name, score: p.score, gone: !!p.gone,
       ready: room.songs.some(s => s.owner === p.id),
       voted: p.id in room.votes
     })),
@@ -54,10 +55,10 @@ function view(room, me) {
     maxSongs: MAX_SONGS, minPlayers: MIN_PLAYERS
   };
   if (room.phase === 'round' || room.phase === 'reveal') {
-    Object.assign(out, { round: room.current + 1, rounds: room.songs.length, song: song.track, myVote: room.votes[me.id] || null });
+    Object.assign(out, { sid: song.sid, round: room.current + 1, rounds: room.songs.length, song: song.track, myVote: room.votes[me.id] || null });
   }
   if (room.phase === 'reveal') Object.assign(out, { imposter: song.owner, votes: room.votes });
-  if (room.phase === 'done') out.awards = awards(room.players);
+  if (room.phase === 'done') out.awards = awards(active(room));
   return out;
 }
 
@@ -88,7 +89,31 @@ function reveal(room) {
   room.phase = 'reveal';
 }
 
+const everyoneVoted = room => active(room).every(p => p.id in room.votes);
+
 const actions = {
+  leave(body) {
+    const { room, me } = auth(body);
+    if (room.phase === 'lobby') {
+      room.players = room.players.filter(p => p !== me);
+      room.songs = room.songs.filter(s => s.owner !== me.id);
+    } else {
+      // Keep their name for past results, but stop waiting on them.
+      me.gone = true;
+      const playing = room.phase === 'round' && room.songs[room.current].owner === me.id;
+      // Drop their unplayed songs, including the one now playing if it is theirs.
+      room.songs = room.songs.filter((s, i) => s.owner !== me.id || i < room.current || (i === room.current && !playing));
+      if (room.phase === 'round') {
+        if (playing) room.votes = {};
+        delete room.votes[me.id];
+        for (const [voter, target] of Object.entries(room.votes)) if (target === me.id) delete room.votes[voter];
+        if (room.current >= room.songs.length) room.phase = 'done';
+        else if (!playing && active(room).length && everyoneVoted(room)) reveal(room);
+      }
+    }
+    if (!active(room).length) rooms.delete(room.code);
+    return {};
+  },
   create(body) {
     if (rooms.size >= 200) fail('Server is busy, try later');
     const room = { code: newCode(), players: [], songs: [], votes: {}, phase: 'lobby', current: 0, touched: Date.now() };
@@ -137,11 +162,11 @@ const actions = {
   },
   vote(body) {
     const { room, me } = auth(body);
-    if (room.phase !== 'round' || body.round !== room.current + 1) fail('Voting is closed');
-    if (body.target === me.id || !room.players.some(p => p.id === body.target)) fail('Pick another player');
+    if (room.phase !== 'round' || body.sid !== room.songs[room.current].sid) fail('Voting is closed');
+    if (body.target === me.id || !active(room).some(p => p.id === body.target)) fail('Pick another player');
     room.votes[me.id] = body.target;
     // The imposter votes too (as a bluff) so nobody can tell who is not voting.
-    if (Object.keys(room.votes).length === room.players.length) reveal(room);
+    if (everyoneVoted(room)) reveal(room);
     return view(room, me);
   },
   reveal(body) {
@@ -161,6 +186,7 @@ const actions = {
   again(body) {
     const { room, me, host } = auth(body);
     if (!host || room.phase !== 'done') fail('Only the host can restart');
+    room.players = active(room);
     for (const p of room.players) Object.assign(p, { correct: 0, fooled: 0, faced: 0 });
     Object.assign(room, { phase: 'lobby', songs: [], votes: {}, current: 0 });
     return view(room, me);

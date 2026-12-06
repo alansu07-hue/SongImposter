@@ -127,7 +127,7 @@ function songRow(t, action) {
 }
 const nameOf = id => state.players.find(p => p.id === id).name;
 const scoreboard = () => [...state.players].sort((a, b) => b.score - a.score)
-  .map(p => el('div', { className: 'row' }, el('div', { textContent: p.name }), el('strong', { textContent: p.score })));
+  .map(p => el('div', { className: 'row' }, el('div', { textContent: p.gone ? p.name + ' (left)' : p.name }), el('strong', { textContent: p.score })));
 
 function playButton() {
   const b = button(audio.paused ? '▶️ Play song' : '⏸ Pause', () => {
@@ -170,11 +170,12 @@ function render() {
   }
 
   if (s.phase === 'round') {
-    const count = s.players.filter(p => p.voted).length;
+    const here = s.players.filter(p => !p.gone);
+    const count = here.filter(p => p.voted).length;
     body.push(el('h2', { textContent: 'Who is the imposter?' }),
-      ...s.players.filter(p => p.id !== s.you).map(p =>
-        button(p.name, () => act('vote', { target: p.id, round: s.round }), s.myVote === p.id ? 'picked' : 'alt')),
-      el('p', { className: 'center', textContent: `${count} of ${s.players.length} voted` }));
+      ...s.players.filter(p => p.id !== s.you && !p.gone).map(p =>
+        button(p.name, () => act('vote', { target: p.id, sid: s.sid }), s.myVote === p.id ? 'picked' : 'alt')),
+      el('p', { className: 'center', textContent: `${count} of ${here.length} voted` }));
     if (s.host) body.push(button('Reveal now', () => act('reveal')));
   }
 
@@ -200,7 +201,11 @@ function render() {
 
 $('#create').onclick = () => enter('create');
 $('#join').onclick = () => enter('join');
-$('#leave').onclick = goHome;
+$('#leave').onclick = async () => {
+  try { await api('leave', session); } catch {} // leave locally even if the server is unreachable
+  version++;
+  goHome();
+};
 $('#searchForm').onsubmit = async e => {
   e.preventDefault();
   try {
