@@ -196,7 +196,7 @@ function render() {
   }
 
   if (s.phase === 'round' || s.phase === 'reveal') {
-    body.push(el('p', { className: 'center', textContent: `Song ${s.round}` }),
+    body.push(el('p', { className: 'center', textContent: s.phase === 'round' ? `Song ${s.round}` : `🥁 Reveal ${s.round}` }),
       el('img', { className: 'art', src: s.song.art.replace('100x100', '400x400'), alt: '' }),
       el('h2', { className: 'center', textContent: `${s.song.title} · ${s.song.artist}` }));
     if (s.host) body.push(playButton());
@@ -212,8 +212,9 @@ function render() {
       button(s.myDouble ? '⚡ Double down is ON' : '⚡ Double down: +2 or -1',
         () => act('double', { on: !s.myDouble, sid: s.sid }), s.myDouble ? 'picked' : 'alt'),
       el('p', { className: 'center', textContent: `${count} of ${here.length} voted` }));
-    if (s.host) body.push(button(count === here.length ? 'Reveal the imposter' : 'Reveal early', () => act('reveal'), count === here.length ? '' : 'alt'));
-    else if (count === here.length) body.push(el('p', { className: 'center', textContent: 'Waiting for the host to reveal' }));
+    if (s.host) body.push(button(count === here.length ? 'Next song' : 'Skip ahead', () => act('next', { sid: s.sid }), count === here.length ? '' : 'alt'));
+    else if (count === here.length) body.push(el('p', { className: 'center', textContent: 'Waiting for the host' }));
+    body.push(el('p', { className: 'center', textContent: 'Imposters are revealed after the last song.' }));
   }
 
   if (s.phase === 'reveal') {
@@ -221,7 +222,7 @@ function render() {
       ...Object.entries(s.votes).filter(([v]) => v !== s.imposter).map(([v, t]) =>
         el('p', { textContent: `${t === s.imposter ? '✅' : '❌'} ${nameOf(v)} voted ${nameOf(t)}${s.doubles[v] ? ' ⚡ x2' : ''}` })),
       ...scoreboard());
-    if (s.host) body.push(button('Continue', () => act('next')));
+    if (s.host) body.push(button('Continue', () => act('next', { sid: s.sid })));
   }
 
   if (s.phase === 'done') {
