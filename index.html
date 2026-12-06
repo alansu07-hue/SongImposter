@@ -39,6 +39,20 @@ button.picked{background:#ff3fa4;border-color:#ffe27a;color:#17062b}
 #leave{display:block;width:auto;margin:24px 0 0 auto;padding:6px 12px;font-size:14px}
 .center{text-align:center}.hide{display:none}
 #error{color:#ff8fab;min-height:22px;text-align:center}
+#home,#secret{max-width:430px;margin:auto}
+/* Computer view. Phones keep the single column. */
+@media (min-width:820px){
+  main{max-width:960px}
+  h1{font-size:48px}
+  #game[data-phase=lobby],.table{display:grid;grid-template-columns:1fr 1fr;column-gap:40px;align-items:start}
+  #game[data-phase=lobby]{grid-template-rows:auto auto auto}
+  #game[data-phase=lobby] #top{grid-area:1/1}
+  #game[data-phase=lobby] #searchBox{grid-area:2/1}
+  #game[data-phase=lobby] #body{grid-area:1/2/span 2}
+  #game[data-phase=lobby] #leave{grid-area:3/1/auto/span 2;justify-self:end}
+  #game[data-phase=done]{max-width:560px;margin:auto}
+  .table .art{width:360px;height:360px}
+}
 </style>
 </head>
 <body>
@@ -162,6 +176,8 @@ function render() {
   if (key === shown) return;
   shown = key;
   const s = state, top = [], body = [];
+  let stage = 0; // how many items belong to the song side
+  $('#game').dataset.phase = s.phase;
   const adding = s.phase === 'lobby' && s.mySongs.length < s.maxSongs;
   $('#searchBox').classList.toggle('hide', !adding);
 
@@ -184,6 +200,7 @@ function render() {
       el('img', { className: 'art', src: s.song.art.replace('100x100', '400x400'), alt: '' }),
       el('h2', { className: 'center', textContent: `${s.song.title} · ${s.song.artist}` }));
     if (s.host) body.push(playButton());
+    stage = body.length;
   }
 
   if (s.phase === 'round') {
@@ -216,7 +233,9 @@ function render() {
   }
 
   $('#top').replaceChildren(...top);
-  $('#body').replaceChildren(...body);
+  $('#body').replaceChildren(...(stage
+    ? [el('div', { className: 'table' }, el('div', {}, ...body.slice(0, stage)), el('div', {}, ...body.slice(stage)))]
+    : body));
 }
 
 $('#create').onclick = () => enter('create');
